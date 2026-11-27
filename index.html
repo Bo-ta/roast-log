@@ -615,19 +615,18 @@
             <span class="bgm-bpm" id="bgm-bpm">--</span><span class="bgm-unit">音／分</span>
             <span class="bgm-rpm" id="bgm-rpm"></span>
           </div>
-          <p class="bgm-hint" id="bgm-hint">iPhoneをドラムの近くに置いて、ボタンを押してください。5秒間、豆が当たる音を聞いてテンポを測ります。</p>
+          <p class="bgm-hint" id="bgm-hint">iPhoneをドラムの近くに置いて、ボタンを押してください。6秒間、豆の「シャンシャン」という音を聞いてテンポを測ります。</p>
           <div class="bgm-level"><i id="bgm-level"></i></div>
           <div class="bgm-btns">
-            <button type="button" class="big-btn secondary" id="bgm-measure">5秒聞いて<br>回転速度を測る</button>
-            <button type="button" class="big-btn" id="bgm-auto">5秒聞いて<br>曲を流す</button>
+            <button type="button" class="big-btn secondary" id="bgm-measure">6秒聞いて<br>回転速度を測る</button>
+            <button type="button" class="big-btn" id="bgm-auto">6秒聞いて<br>曲を流す</button>
           </div>
           <div class="bgm-now" id="bgm-now" hidden><span id="bgm-now-label"></span><button type="button" class="ev-cancel" id="bgm-stop">■ 停止</button></div>
           <ul class="bgm-list" id="bgm-queue"></ul>
           <div id="bgm-matches"></div>
           <details class="advanced">
             <summary>詳しい設定</summary>
-            <div class="range-row" style="margin-top:8px;"><div class="rl"><span>マイクの感度</span><span>小さいほど敏感</span></div>
-              <input type="range" id="bgm-sens" min="1.02" max="2.5" step="0.02" value="1.15"></div>
+
             <label class="check-row"><input type="checkbox" id="bgm-dj" checked> DJ風に曲を短くつないで流す</label>
             <div class="range-row" style="margin-top:8px;"><div class="rl"><span>1曲あたりの再生時間</span><span id="bgm-seg-label">30秒</span></div>
               <input type="range" id="bgm-seg" min="15" max="90" step="5" value="30"></div>
@@ -2250,11 +2249,12 @@
   function renderFactor(){
     $('bgm-factor-text').textContent = cfg.factor
       ? `豆の音 約${cfg.factor}回 ＝ 1回転 として計算しています。（音／分 ÷ ${cfg.factor} ＝ 回転数）`
-      : 'まだ換算が決まっていません。一度「回転にあわせてタップ」で回転速度を記録してから、すぐに「5秒聞いて回転速度を測る」を押し、このボタンで換算を合わせてください。';
+      : 'まだ換算が決まっていません。一度「回転にあわせてタップ」で回転速度を記録してから、すぐに「6秒聞いて回転速度を測る」を押し、このボタンで換算を合わせてください。';
     $('bgm-autorot').checked = cfg.autoRot;
   }
   function showReading(bpm){
     lastBpm = bpm;
+    $('bgm-hint').textContent = `リズムのはっきりさ ${Math.round(lastClarity*100)}%（30%以上なら安定して測れています）`;
     $('bgm-bpm').textContent = bpm;
     const rpm = rpmFrom(bpm);
     $('bgm-rpm').textContent = rpm ? `≒ 毎分${rpm}回転` : '';
@@ -2268,7 +2268,7 @@
   }
   $('bgm-calibrate').onclick = async ()=>{
     const tap = RL() && RL().lastTapRpm();
-    if(!lastBpm){ await say('先に「5秒聞いて回転速度を測る」で音のテンポを測ってください。'); return; }
+    if(!lastBpm){ await say('先に「6秒聞いて回転速度を測る」で音のテンポを測ってください。'); return; }
     if(!tap){ await say('この焙煎で「回転にあわせてタップ」した記録がありません。先にタップで回転速度を記録してください。'); return; }
     cfg.factor = Math.round(lastBpm / tap * 10) / 10;
     saveCfg(); renderFactor(); showReading(lastBpm);
@@ -2282,6 +2282,43 @@
     if(arr.length >= 3){ arr.sort((a,b)=>a-b); arr = arr.slice(1, arr.length-1); }
     return Math.round(60000 / (arr.reduce((a,b)=>a+b,0) / arr.length));
   }
+  /* 豆の「シャンシャン」は、カチッという単発の音ではなく、1.5〜8kHzに広く散らばった擦れる音が
+     周期的に大きくなったり小さくなったりする音。一方、焙煎機の「キューキュー」は特定の高さだけが
+     鳴る音（スペクトルでは細い線）。そこで
+       ① 毎フレーム、1.5〜8kHzの各周波数の強さを並べて「真ん中の値（中央値）」を取る
+          → 細い線のキューキュー音は中央値にほとんど影響せず、広く散らばる豆の音だけが反映される
+       ② その値の変化（包絡）が何秒ごとに繰り返すかを「自己相関」で求める。
+     音量や距離に左右されにくく、感度の調整もいらない。（動画2本の解析をもとに調整） */
+  function tempoFromEnvelope(ts, rms){
+    if(ts.length < 60) return null;
+    const FS = 100, t0 = ts[0], T = ts[ts.length-1] - t0, n = Math.floor(T/1000*FS);
+    if(n < 200) return null;
+    // 等間隔（100Hz）に並べ直す
+    const e = new Float64Array(n); let j = 0;
+    for(let i=0;i<n;i++){
+      const t = t0 + i*1000/FS;
+      while(j < ts.length-2 && ts[j+1] < t) j++;
+      const a = ts[j], b = ts[j+1], w = b>a ? Math.min(1, Math.max(0,(t-a)/(b-a))) : 0;
+      e[i] = Math.log((rms[j]*(1-w) + rms[j+1]*w) + 1e-6);
+    }
+    // 0.5秒より遅い音量の変化（近づいた・離れた等）を取り除く
+    const W = 50, half = W/2, d = [];
+    for(let i=half;i<n-half;i++){ let m=0; for(let k=i-half;k<i+half;k++) m+=e[k]; d.push(e[i]-m/W); }
+    const L = d.length; let z = 0; for(const v of d) z += v*v; if(!z) return null;
+    const lo = Math.round(0.15*FS), hi = Math.min(Math.round(2.0*FS), Math.floor(L/2));
+    const ac = new Float64Array(hi+2);
+    for(let lag=lo-1; lag<=hi+1; lag++){ let s=0; for(let i=0;i+lag<L;i++) s += d[i]*d[i+lag]; ac[lag] = s/z; }
+    const pk = [];
+    for(let lag=lo; lag<=hi; lag++) if(ac[lag]>0.08 && ac[lag]>=ac[lag-1] && ac[lag]>=ac[lag+1]) pk.push(lag);
+    if(!pk.length) return null;
+    const best = Math.max(...pk.map(l=>ac[l]));
+    // 一番強い周期の6割以上ある中で、いちばん短い周期（＝1回ごとのシャン）を選ぶ
+    let lag = pk.find(l => ac[l] >= 0.6*best && (2*l > hi || ac[2*l] > 0.05)) || pk.find(l=>ac[l]===best);
+    const a = ac[lag-1], b = ac[lag], c = ac[lag+1], den = a-2*b+c;
+    const fine = lag + (den ? 0.5*(a-c)/den : 0);
+    return {bpm: Math.round(60*FS/fine), clarity: b};
+  }
+
   async function detect5s(btn){
     let stream;
     try{
@@ -2290,41 +2327,44 @@
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     try{ await ctx.resume(); }catch(e){}
     const src = ctx.createMediaStreamSource(stream);
-    const hp = ctx.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=500;
-    const lp = ctx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=6000;
     const an = ctx.createAnalyser(); an.fftSize=1024; an.smoothingTimeConstant=0;
-    src.connect(hp); hp.connect(lp); lp.connect(an);
-    const data = new Uint8Array(an.fftSize);
-    const label = btn.innerHTML, start = performance.now(), DUR = 5000;
-    let hist = [], lastOn = 0; const onsets = [];
+    src.connect(an);
+    const spec = new Float32Array(an.frequencyBinCount);
+    const binHz = ctx.sampleRate / an.fftSize;
+    const b0 = Math.ceil(1500/binHz), b1 = Math.min(an.frequencyBinCount-1, Math.floor(8000/binHz));
+    const band = new Float32Array(b1-b0+1);
+    const label = btn.innerHTML, start = performance.now(), DUR = 6000;
+    const ts = [], rms = []; let peak = 1e-4;
     return new Promise(resolve=>{
       function step(){
         const now = performance.now(), el = now - start;
         btn.textContent = '聞いています… ' + Math.max(0, Math.ceil((DUR-el)/1000));
-        an.getByteTimeDomainData(data);
-        let sq = 0; for(let i=0;i<data.length;i++){ const v=(data[i]-128)/128; sq+=v*v; }
-        const rms = Math.sqrt(sq/data.length);
-        $('bgm-level').style.width = Math.min(100, rms*260)+'%';
-        hist.push(rms); if(hist.length>75) hist.shift();
-        const cut = hist.reduce((a,b)=>a+b,0)/hist.length * cfg.sens + 0.006;
-        if(rms > cut && now - lastOn > 180){ lastOn = now; onsets.push(now); }
+        an.getFloatFrequencyData(spec);
+        for(let i=b0;i<=b1;i++){ const v = spec[i]; band[i-b0] = isFinite(v) ? v : -160; }
+        band.sort();
+        const r = Math.pow(10, band[band.length>>1]/20);   // 中央値（dB）→ 振幅
+        if(el > 300){ ts.push(now); rms.push(r); }   // 始まった直後の音（ボタンを押した音など）は使わない
+        peak = Math.max(peak*0.995, r);
+        $('bgm-level').style.width = Math.min(100, r/peak*100)+'%';
         if(el < DUR) requestAnimationFrame(step);
         else{
           stream.getTracks().forEach(t=>t.stop()); ctx.close().catch(()=>{});
           btn.innerHTML = label; $('bgm-level').style.width = '0%';
-          const iv = []; for(let i=1;i<onsets.length;i++) iv.push(onsets[i]-onsets[i-1]);
-          resolve(iv.length >= 2 ? trimmedMeanBpm(iv) : null);
+          const res = tempoFromEnvelope(ts, rms);
+          lastClarity = res ? res.clarity : 0;
+          resolve(res && res.clarity >= 0.15 ? res.bpm : null);
         }
       }
       requestAnimationFrame(step);
     });
   }
+  let lastClarity = 0;
 
   $('bgm-measure').onclick = async ()=>{
     if(busy) return; busy = true;
     const bpm = await detect5s($('bgm-measure'));
     busy = false;
-    if(!bpm){ await say('リズムをうまく拾えませんでした。iPhoneをドラムに近づけるか、「詳しい設定」で感度を上げてください。'); return; }
+    if(!bpm){ await say('リズムをうまく拾えませんでした。iPhoneをドラムに近づけて、薪のはぜる音や話し声が少ないときにもう一度お試しください。'); return; }
     showReading(bpm); renderMatches(bpm);
     await recordRotation(bpm, !cfg.factor && !!(RL() && RL().lastTapRpm()));
     if(!cfg.factor && RL() && RL().lastTapRpm()) $('bgm-hint').textContent = `音 ${bpm}回／分 を測りました。「詳しい設定」の「換算を合わせる」を押すと、以後は回転速度として記録できます。`;
@@ -2480,13 +2520,13 @@
   }
 
   $('bgm-auto').onclick = async ()=>{
-    if(autoActive){ await stop(); $('bgm-auto').innerHTML = '5秒聞いて<br>曲を流す'; return; }
+    if(autoActive){ await stop(); $('bgm-auto').innerHTML = '6秒聞いて<br>曲を流す'; return; }
     if(busy) return;
     if(!ready()){ await say('曲を流すには、先に「履歴」画面の「焙煎BGM（Spotify）」でログインしておく必要があります（Spotify Premiumが必要です）。回転速度だけなら左のボタンで測れます。'); return; }
     activate(); busy = true;
     const bpm = await detect5s($('bgm-auto'));
     busy = false;
-    if(!bpm){ await say('リズムをうまく拾えませんでした。iPhoneをドラムに近づけるか、「詳しい設定」で感度を上げてください。'); return; }
+    if(!bpm){ await say('リズムをうまく拾えませんでした。iPhoneをドラムに近づけて、薪のはぜる音や話し声が少ないときにもう一度お試しください。'); return; }
     showReading(bpm); renderMatches(bpm);
     if(cfg.autoRot) await recordRotation(bpm, true);
     let sel = scored(bpm).filter(x=>x.diff<=8);
@@ -2494,7 +2534,7 @@
     $('bgm-auto').textContent = '曲を探しています…';
     const q = [];
     for(const {song} of sel){ try{ const tr = await search(song); if(tr) q.push({song, uri:tr.uri}); }catch(e){} }
-    if(!q.length){ $('bgm-auto').innerHTML = '5秒聞いて<br>曲を流す'; await say('Spotifyで曲が見つかりませんでした。'); return; }
+    if(!q.length){ $('bgm-auto').innerHTML = '6秒聞いて<br>曲を流す'; await say('Spotifyで曲が見つかりませんでした。'); return; }
     $('bgm-queue').innerHTML = `<div class="bgm-sub">オートで流す曲（音 ${bpm}回／分に合わせて）</div>` + q.map(x=>`<li class="bgm-song" data-uri="${esc(x.uri)}"><div class="sm"><div class="st">${esc(x.song.title)}</div><div class="sa">${esc(x.song.artist)}</div></div><div class="sb">${x.song.bpm} BPM</div></li>`).join('');
     activate();
     autoUris = q.map(x=>x.uri); autoIndex = 0; lastAutoUri = null; clearSeg();
@@ -2502,12 +2542,11 @@
     autoActive = true;
     try{ await play(autoUris); }
     catch(e){ autoActive = false; await say('再生できませんでした。iPhoneでは、もう一度ボタンを押すと再生できることがあります。'); }
-    $('bgm-auto').innerHTML = autoActive ? '■ オート再生を<br>止める' : '5秒聞いて<br>曲を流す';
+    $('bgm-auto').innerHTML = autoActive ? '■ オート再生を<br>止める' : '6秒聞いて<br>曲を流す';
   };
 
   // ---------- 詳しい設定 ----------
-  $('bgm-sens').value = cfg.sens; $('bgm-dj').checked = cfg.dj; $('bgm-seg').value = cfg.seg; $('bgm-seg-label').textContent = cfg.seg+'秒'; $('bgm-fav').checked = cfg.fav;
-  $('bgm-sens').oninput = e=>{ cfg.sens = +e.target.value; saveCfg(); };
+  $('bgm-dj').checked = cfg.dj; $('bgm-seg').value = cfg.seg; $('bgm-seg-label').textContent = cfg.seg+'秒'; $('bgm-fav').checked = cfg.fav;
   $('bgm-dj').onchange = e=>{ cfg.dj = e.target.checked; saveCfg(); if(!cfg.dj){ clearSeg(); player && player.setVolume(VOL).catch(()=>{}); } else if(autoActive) scheduleSeg(); };
   $('bgm-seg').oninput = e=>{ cfg.seg = +e.target.value; $('bgm-seg-label').textContent = cfg.seg+'秒'; saveCfg(); if(autoActive && cfg.dj) scheduleSeg(); };
   $('bgm-fav').onchange = e=>{ cfg.fav = e.target.checked; saveCfg(); if(lastBpm) renderMatches(lastBpm); };
