@@ -612,14 +612,14 @@
         <summary><span class="bgm-title">焙煎BGM・音で回転速度</span><span class="bgm-state" id="bgm-state"></span></summary>
         <div class="bgm-body">
           <div class="bgm-readout">
-            <span class="bgm-bpm" id="bgm-bpm">--</span><span class="bgm-unit">音／分</span>
+            <span class="bgm-bpm" id="bgm-bpm">--</span><span class="bgm-unit">回転／分</span>
             <span class="bgm-rpm" id="bgm-rpm"></span>
           </div>
-          <p class="bgm-hint" id="bgm-hint">iPhoneをドラムの近くに置いて、ボタンを押してください。6秒間、豆の「シャンシャン」という音を聞いてテンポを測ります。</p>
+          <p class="bgm-hint" id="bgm-hint">iPhoneをドラムの近くに置いて、ボタンを押してください。8秒間、豆の「シャンシャン」という音を聞いて回転速度を測ります。</p>
           <div class="bgm-level"><i id="bgm-level"></i></div>
           <div class="bgm-btns">
-            <button type="button" class="big-btn secondary" id="bgm-measure">6秒聞いて<br>回転速度を測る</button>
-            <button type="button" class="big-btn" id="bgm-auto">6秒聞いて<br>曲を流す</button>
+            <button type="button" class="big-btn secondary" id="bgm-measure">8秒聞いて<br>回転速度を測る</button>
+            <button type="button" class="big-btn" id="bgm-auto">8秒聞いて<br>曲を流す</button>
           </div>
           <div class="bgm-now" id="bgm-now" hidden><span id="bgm-now-label"></span><button type="button" class="ev-cancel" id="bgm-stop">■ 停止</button></div>
           <ul class="bgm-list" id="bgm-queue"></ul>
@@ -631,9 +631,10 @@
             <div class="range-row" style="margin-top:8px;"><div class="rl"><span>1曲あたりの再生時間</span><span id="bgm-seg-label">30秒</span></div>
               <input type="range" id="bgm-seg" min="15" max="90" step="5" value="30"></div>
             <label class="check-row"><input type="checkbox" id="bgm-fav"> お気に入りアーティストの曲だけから選ぶ</label>
-            <div class="bgm-sub">音から回転速度への換算</div>
-            <p class="bgm-hint" id="bgm-factor-text"></p>
-            <button type="button" class="big-btn secondary" id="bgm-calibrate" style="padding:12px;margin-bottom:8px;">直近のタップ計測と比べて換算を合わせる</button>
+            <div class="bgm-sub">焙煎機の羽根</div>
+            <div class="field" style="margin-bottom:6px;"><label for="bgm-blades">1回転でシャンと鳴る回数（羽根の枚数）</label>
+              <input type="number" id="bgm-blades" min="1" max="8" step="1" value="3"></div>
+            <p class="bgm-hint">今の焙煎機は羽根が3枚で、1回転で3回シャンと鳴ります（動画で確認）。羽根の枚数が違う焙煎機を使うときだけ変えてください。</p>
             <label class="check-row"><input type="checkbox" id="bgm-autorot" checked> 「曲を流す」で測ったときも回転速度を記録する</label>
           </details>
         </div>
@@ -2233,7 +2234,7 @@
 
   // ---- 設定（この端末に保存） ----
   const CFGKEY = 'roast-log-bgm-v1';
-  const cfg = {clientId:'', factor:null, autoRot:true, sens:1.15, dj:true, seg:30, fav:false};
+  const cfg = {clientId:'', blades:3, autoRot:true, sens:1.15, dj:true, seg:30, fav:false};
   try{ Object.assign(cfg, JSON.parse(localStorage.getItem(CFGKEY))||{}); }catch(e){}
   const saveCfg = ()=>{ try{ localStorage.setItem(CFGKEY, JSON.stringify(cfg)); }catch(e){} };
   const REDIRECT_URI = location.origin + location.pathname;
@@ -2244,36 +2245,23 @@
   let autoActive = false, autoUris = [], autoIndex = 0, lastAutoUri = null, segTimer = null, fadeTimer = null;
   const FADE_MS = 500, VOL = 0.8;
 
-  // ---------- 回転速度への換算 ----------
-  function rpmFrom(bpm){ return cfg.factor ? Math.round(bpm / cfg.factor) : null; }
-  function renderFactor(){
-    $('bgm-factor-text').textContent = cfg.factor
-      ? `豆の音 約${cfg.factor}回 ＝ 1回転 として計算しています。（音／分 ÷ ${cfg.factor} ＝ 回転数）`
-      : 'まだ換算が決まっていません。一度「回転にあわせてタップ」で回転速度を記録してから、すぐに「6秒聞いて回転速度を測る」を押し、このボタンで換算を合わせてください。';
-    $('bgm-autorot').checked = cfg.autoRot;
-  }
-  function showReading(bpm){
-    lastBpm = bpm;
-    $('bgm-hint').textContent = `リズムのはっきりさ ${Math.round(lastClarity*100)}%（30%以上なら安定して測れています）`;
-    $('bgm-bpm').textContent = bpm;
-    const rpm = rpmFrom(bpm);
-    $('bgm-rpm').textContent = rpm ? `≒ 毎分${rpm}回転` : '';
-  }
-  async function recordRotation(bpm, quiet){
-    const rpm = rpmFrom(bpm);
-    if(!rpm){ if(!quiet) await say('音から回転速度に直すための換算がまだ決まっていません。「詳しい設定」の手順で一度合わせてください。'); return; }
-    if(!RL() || !RL().roasting()){ if(!quiet) await say('焙煎中ではないため、回転速度は記録しませんでした。'); return; }
-    RL().addRotation(rpm);
-    $('bgm-hint').textContent = `回転速度 毎分約${rpm}回転 を記録しました（音 ${bpm}回／分）。`;
-  }
-  $('bgm-calibrate').onclick = async ()=>{
+  // ---------- 表示と回転速度の記録 ----------
+  let lastRpm = null;
+  function renderFactor(){ $('bgm-blades').value = cfg.blades || 3; $('bgm-autorot').checked = cfg.autoRot; }
+  function showReading(r){
+    lastBpm = r.shan; lastRpm = r.rpm;
+    $('bgm-bpm').textContent = Math.round(r.rpm);
+    $('bgm-rpm').textContent = `シャン ${r.shan}回／分`;
     const tap = RL() && RL().lastTapRpm();
-    if(!lastBpm){ await say('先に「6秒聞いて回転速度を測る」で音のテンポを測ってください。'); return; }
-    if(!tap){ await say('この焙煎で「回転にあわせてタップ」した記録がありません。先にタップで回転速度を記録してください。'); return; }
-    cfg.factor = Math.round(lastBpm / tap * 10) / 10;
-    saveCfg(); renderFactor(); showReading(lastBpm);
-    await say(`換算を合わせました：豆の音 約${cfg.factor}回 ＝ 1回転（音 ${lastBpm}回／分、タップ 毎分${tap}回転）。`);
-  };
+    const diff = tap ? `／直近のタップ（毎分${tap}回転）との差 ${Math.round((r.rpm/tap-1)*100)}%` : '';
+    $('bgm-hint').textContent = `リズムのはっきりさ ${Math.round(r.clarity*100)}%（30%以上なら安定）${diff}`;
+  }
+  async function recordRotation(r, quiet){
+    if(!RL() || !RL().roasting()){ if(!quiet) await say('焙煎中ではないため、回転速度は記録しませんでした。'); return; }
+    RL().addRotation(Math.round(r.rpm));
+    $('bgm-hint').textContent += `　→ 毎分約${Math.round(r.rpm)}回転 を記録しました。`;
+  }
+  $('bgm-blades').onchange = e=>{ cfg.blades = Math.max(1, Math.min(8, Math.round(+e.target.value)||3)); e.target.value = cfg.blades; saveCfg(); };
   $('bgm-autorot').onchange = e=>{ cfg.autoRot = e.target.checked; saveCfg(); };
 
   // ---------- マイクで5秒間テンポを測る（ROAST RHYTHM と同じ判定） ----------
@@ -2289,34 +2277,56 @@
           → 細い線のキューキュー音は中央値にほとんど影響せず、広く散らばる豆の音だけが反映される
        ② その値の変化（包絡）が何秒ごとに繰り返すかを「自己相関」で求める。
      音量や距離に左右されにくく、感度の調整もいらない。（動画2本の解析をもとに調整） */
+  /* 羽根がn枚なら、1回転の周期Pの中に P/n ごとのシャンが入っている。
+     自己相関の山から「1回転の周期」の候補を作り（山そのもの／山のn倍）、
+     P/n・2P/n…P のすべてで相関が高い候補を選ぶ。シャン1回分と1回転分の
+     どちらの山が強くても、同じ回転の周期にたどり着く。 */
   function tempoFromEnvelope(ts, rms){
+    const n = cfg.blades || 3;
     if(ts.length < 60) return null;
-    const FS = 100, t0 = ts[0], T = ts[ts.length-1] - t0, n = Math.floor(T/1000*FS);
-    if(n < 200) return null;
-    // 等間隔（100Hz）に並べ直す
-    const e = new Float64Array(n); let j = 0;
-    for(let i=0;i<n;i++){
+    const FS = 100, t0 = ts[0], T = ts[ts.length-1] - t0, N = Math.floor(T/1000*FS);
+    if(N < 300) return null;
+    const e = new Float64Array(N); let j = 0;
+    for(let i=0;i<N;i++){
       const t = t0 + i*1000/FS;
       while(j < ts.length-2 && ts[j+1] < t) j++;
       const a = ts[j], b = ts[j+1], w = b>a ? Math.min(1, Math.max(0,(t-a)/(b-a))) : 0;
-      e[i] = Math.log((rms[j]*(1-w) + rms[j+1]*w) + 1e-6);
+      e[i] = Math.log((rms[j]*(1-w) + rms[j+1]*w) + 1e-9);
     }
     // 0.5秒より遅い音量の変化（近づいた・離れた等）を取り除く
     const W = 50, half = W/2, d = [];
-    for(let i=half;i<n-half;i++){ let m=0; for(let k=i-half;k<i+half;k++) m+=e[k]; d.push(e[i]-m/W); }
+    for(let i=half;i<N-half;i++){ let m=0; for(let k=i-half;k<i+half;k++) m+=e[k]; d.push(e[i]-m/W); }
     const L = d.length; let z = 0; for(const v of d) z += v*v; if(!z) return null;
-    const lo = Math.round(0.15*FS), hi = Math.min(Math.round(2.0*FS), Math.floor(L/2));
-    const ac = new Float64Array(hi+2);
-    for(let lag=lo-1; lag<=hi+1; lag++){ let s=0; for(let i=0;i+lag<L;i++) s += d[i]*d[i+lag]; ac[lag] = s/z; }
-    const pk = [];
-    for(let lag=lo; lag<=hi; lag++) if(ac[lag]>0.08 && ac[lag]>=ac[lag-1] && ac[lag]>=ac[lag+1]) pk.push(lag);
-    if(!pk.length) return null;
-    const best = Math.max(...pk.map(l=>ac[l]));
-    // 一番強い周期の6割以上ある中で、いちばん短い周期（＝1回ごとのシャン）を選ぶ
-    let lag = pk.find(l => ac[l] >= 0.6*best && (2*l > hi || ac[2*l] > 0.05)) || pk.find(l=>ac[l]===best);
-    const a = ac[lag-1], b = ac[lag], c = ac[lag+1], den = a-2*b+c;
-    const fine = lag + (den ? 0.5*(a-c)/den : 0);
-    return {bpm: Math.round(60*FS/fine), clarity: b};
+    const maxLag = Math.min(L-2, Math.ceil(2.75*FS));
+    const ac = new Float64Array(maxLag+2);
+    for(let lag=1; lag<=maxLag+1 && lag<L; lag++){ let s=0; for(let i=0;i+lag<L;i++) s += d[i]*d[i+lag]; ac[lag] = s/z; }
+    const near = t => {          // 時間tの前後±5%で一番高い山の位置
+      const a = Math.max(2, Math.floor(t*FS*0.95)), b = Math.ceil(t*FS*1.05);
+      if(b > maxLag) return null;
+      let best = a; for(let i=a;i<=b;i++) if(ac[i] > ac[best]) best = i;
+      return best;
+    };
+    const fine = i => { const a=ac[i-1], b=ac[i], c=ac[i+1], den=a-2*b+c; return i + (den ? 0.5*(a-c)/den : 0); };
+    const MINP = 0.6, MAXP = 2.6;           // 1回転 0.6〜2.6秒（毎分23〜100回転）
+    const cands = new Set();
+    for(let l=15; l<maxLag; l++){
+      if(ac[l] > 0.05 && ac[l] >= ac[l-1] && ac[l] >= ac[l+1]){
+        for(const P of [l/FS, n*l/FS]) if(P >= MINP && P <= MAXP) cands.add(Math.round(P*100)/100);
+      }
+    }
+    const res = [];
+    for(const P of cands){
+      const idx = []; for(let k=1;k<=n;k++) idx.push(near(k*P/n));
+      if(idx.some(i=>i===null)) continue;
+      const score = idx.reduce((s,i)=>s+ac[i],0) / n;
+      const Pr = idx.reduce((s,i,k)=>s + fine(i)/FS/((k+1)/n), 0) / n;
+      res.push({P, Pr, score});
+    }
+    if(!res.length) return null;
+    const best = Math.max(...res.map(r=>r.score));
+    const pick = res.filter(r=>r.score >= 0.85*best).sort((a,b)=>a.P-b.P)[0];
+    const rpm = Math.round(600/pick.Pr)/10;
+    return {rpm, shan: Math.round(rpm*n), clarity: pick.score};
   }
 
   async function detect5s(btn){
@@ -2333,7 +2343,7 @@
     const binHz = ctx.sampleRate / an.fftSize;
     const b0 = Math.ceil(1500/binHz), b1 = Math.min(an.frequencyBinCount-1, Math.floor(8000/binHz));
     const band = new Float32Array(b1-b0+1);
-    const label = btn.innerHTML, start = performance.now(), DUR = 6000;
+    const label = btn.innerHTML, start = performance.now(), DUR = 8000;
     const ts = [], rms = []; let peak = 1e-4;
     return new Promise(resolve=>{
       function step(){
@@ -2351,23 +2361,20 @@
           stream.getTracks().forEach(t=>t.stop()); ctx.close().catch(()=>{});
           btn.innerHTML = label; $('bgm-level').style.width = '0%';
           const res = tempoFromEnvelope(ts, rms);
-          lastClarity = res ? res.clarity : 0;
-          resolve(res && res.clarity >= 0.15 ? res.bpm : null);
+          resolve(res && res.clarity >= 0.15 ? res : null);
         }
       }
       requestAnimationFrame(step);
     });
   }
-  let lastClarity = 0;
 
   $('bgm-measure').onclick = async ()=>{
     if(busy) return; busy = true;
-    const bpm = await detect5s($('bgm-measure'));
+    const r = await detect5s($('bgm-measure'));
     busy = false;
-    if(!bpm){ await say('リズムをうまく拾えませんでした。iPhoneをドラムに近づけて、薪のはぜる音や話し声が少ないときにもう一度お試しください。'); return; }
-    showReading(bpm); renderMatches(bpm);
-    await recordRotation(bpm, !cfg.factor && !!(RL() && RL().lastTapRpm()));
-    if(!cfg.factor && RL() && RL().lastTapRpm()) $('bgm-hint').textContent = `音 ${bpm}回／分 を測りました。「詳しい設定」の「換算を合わせる」を押すと、以後は回転速度として記録できます。`;
+    if(!r){ await say('リズムをうまく拾えませんでした。iPhoneをドラムに近づけて、薪のはぜる音や話し声が少ないときにもう一度お試しください。'); return; }
+    showReading(r); renderMatches(r.shan);
+    await recordRotation(r, true);
   };
 
   // ---------- Spotify：ログイン（PKCE） ----------
@@ -2520,29 +2527,30 @@
   }
 
   $('bgm-auto').onclick = async ()=>{
-    if(autoActive){ await stop(); $('bgm-auto').innerHTML = '6秒聞いて<br>曲を流す'; return; }
+    if(autoActive){ await stop(); $('bgm-auto').innerHTML = '8秒聞いて<br>曲を流す'; return; }
     if(busy) return;
     if(!ready()){ await say('曲を流すには、先に「履歴」画面の「焙煎BGM（Spotify）」でログインしておく必要があります（Spotify Premiumが必要です）。回転速度だけなら左のボタンで測れます。'); return; }
     activate(); busy = true;
-    const bpm = await detect5s($('bgm-auto'));
+    const r = await detect5s($('bgm-auto'));
     busy = false;
-    if(!bpm){ await say('リズムをうまく拾えませんでした。iPhoneをドラムに近づけて、薪のはぜる音や話し声が少ないときにもう一度お試しください。'); return; }
-    showReading(bpm); renderMatches(bpm);
-    if(cfg.autoRot) await recordRotation(bpm, true);
+    if(!r){ await say('リズムをうまく拾えませんでした。iPhoneをドラムに近づけて、薪のはぜる音や話し声が少ないときにもう一度お試しください。'); return; }
+    showReading(r); renderMatches(r.shan);
+    const bpm = r.shan;
+    if(cfg.autoRot) await recordRotation(r, true);
     let sel = scored(bpm).filter(x=>x.diff<=8);
     sel = sel.length < 3 ? scored(bpm).slice(0,5) : sel.slice(0,8);
     $('bgm-auto').textContent = '曲を探しています…';
     const q = [];
     for(const {song} of sel){ try{ const tr = await search(song); if(tr) q.push({song, uri:tr.uri}); }catch(e){} }
-    if(!q.length){ $('bgm-auto').innerHTML = '6秒聞いて<br>曲を流す'; await say('Spotifyで曲が見つかりませんでした。'); return; }
-    $('bgm-queue').innerHTML = `<div class="bgm-sub">オートで流す曲（音 ${bpm}回／分に合わせて）</div>` + q.map(x=>`<li class="bgm-song" data-uri="${esc(x.uri)}"><div class="sm"><div class="st">${esc(x.song.title)}</div><div class="sa">${esc(x.song.artist)}</div></div><div class="sb">${x.song.bpm} BPM</div></li>`).join('');
+    if(!q.length){ $('bgm-auto').innerHTML = '8秒聞いて<br>曲を流す'; await say('Spotifyで曲が見つかりませんでした。'); return; }
+    $('bgm-queue').innerHTML = `<div class="bgm-sub">オートで流す曲（シャン ${bpm}回／分に合わせて）</div>` + q.map(x=>`<li class="bgm-song" data-uri="${esc(x.uri)}"><div class="sm"><div class="st">${esc(x.song.title)}</div><div class="sa">${esc(x.song.artist)}</div></div><div class="sb">${x.song.bpm} BPM</div></li>`).join('');
     activate();
     autoUris = q.map(x=>x.uri); autoIndex = 0; lastAutoUri = null; clearSeg();
     if(player){ try{ await player.setVolume(VOL); }catch(e){} }
     autoActive = true;
     try{ await play(autoUris); }
     catch(e){ autoActive = false; await say('再生できませんでした。iPhoneでは、もう一度ボタンを押すと再生できることがあります。'); }
-    $('bgm-auto').innerHTML = autoActive ? '■ オート再生を<br>止める' : '6秒聞いて<br>曲を流す';
+    $('bgm-auto').innerHTML = autoActive ? '■ オート再生を<br>止める' : '8秒聞いて<br>曲を流す';
   };
 
   // ---------- 詳しい設定 ----------
