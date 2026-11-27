@@ -187,6 +187,23 @@
     text-align:center;
     padding:22px 0 8px;
   }
+  /* 経過時間・ハゼの時間・終了ボタンは、スクロールしても上に貼り付ける */
+  .timer-display{position:sticky;top:0;z-index:20;background:var(--bg);margin:0 -18px;padding-left:18px;padding-right:18px;}
+  .timer-display.stuck{padding-top:calc(env(safe-area-inset-top) + 8px);padding-bottom:8px;border-bottom:1px solid var(--line);box-shadow:0 6px 14px rgba(0,0,0,.35);}
+  .timer-display.stuck .num{font-size:40px;}
+  .timer-display.stuck .label{display:none;}
+  .mini-gauge{display:none;position:relative;height:6px;border-radius:4px;margin:4px 6px 2px;
+    background:linear-gradient(90deg,var(--c-green) 0%,var(--c-yellow) 22%,var(--c-cinnamon) 42%,var(--c-lightbrown) 58%,var(--c-medbrown) 75%,var(--c-darkbrown) 90%,var(--c-black) 100%);}
+  .mini-thumb{position:absolute;top:50%;left:0;width:11px;height:11px;background:var(--cream);border:2px solid var(--bg);border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 1px var(--line);transition:left .3s linear;}
+  .timer-display.stuck .mini-gauge{display:block;}
+  .timer-display.stuck .finish-top{padding:10px 14px;font-size:14px;}
+  .timer-display.stuck .sub-timers{margin-top:6px;}
+  .timer-display.stuck .sub-timer{padding:4px 8px;}
+  .timer-display.stuck .sub-timer .st-num{font-size:18px;}
+  .timer-row{display:flex;align-items:center;justify-content:center;gap:16px;}
+  .timer-main{text-align:center;}
+  .finish-top{flex:0 0 auto;background:var(--danger);color:var(--cream);border:none;border-radius:12px;font-family:inherit;font-weight:700;font-size:15px;line-height:1.35;padding:14px 16px;min-width:108px;cursor:pointer;transition:transform .08s ease;}
+  .finish-top:active{transform:scale(.96);}
   .timer-display .num{
     font-family:"SF Mono","Menlo",monospace;
     font-size:56px;
@@ -556,9 +573,16 @@
 
     <!-- ============ ROASTING VIEW ============ -->
     <section class="view" id="view-roast">
-      <div class="timer-display">
-        <div class="num" id="timer-num">00:00</div>
-        <div class="label">経過時間</div>
+      <div id="timer-sentinel" style="height:1px;margin-bottom:-1px;"></div>
+      <div class="timer-display" id="timer-display">
+        <div class="timer-row">
+          <div class="timer-main">
+            <div class="num" id="timer-num">00:00</div>
+            <div class="label">経過時間</div>
+            <div class="mini-gauge"><div class="mini-thumb" id="mini-thumb"></div></div>
+          </div>
+          <button type="button" class="finish-top" id="finish-btn-top">終了を<br>記録する</button>
+        </div>
         <div class="sub-timers" id="sub-timers"></div>
       </div>
       <div class="gauge-track"><div class="gauge-thumb" id="gauge-thumb"></div></div>
@@ -1180,6 +1204,7 @@
     renderSubTimers(sec);
     const pct = Math.min(100, (sec/GAUGE_MAX_SEC)*100);
     document.getElementById('gauge-thumb').style.left = pct+'%';
+    document.getElementById('mini-thumb').style.left = pct+'%';
   }
 
   // ハゼの経過時間：1ハゼ（開始→終了）、1ハゼ終了→2ハゼ開始、2ハゼ（開始→終了）。終了を記録した区間はそこで止める
@@ -1391,6 +1416,15 @@
     showView('finish');
     saveDraft('finish');
   });
+
+  document.getElementById('finish-btn-top').addEventListener('click', ()=>document.getElementById('finish-btn').click());
+  // 上に貼り付いたら小さめの表示に切り替える
+  if('IntersectionObserver' in window){
+    new IntersectionObserver(([en])=>{
+      const roast = document.getElementById('view-roast').classList.contains('active');
+      document.getElementById('timer-display').classList.toggle('stuck', roast && !en.isIntersecting && en.boundingClientRect.top < 0);
+    }).observe(document.getElementById('timer-sentinel'));
+  }
 
   document.getElementById('cancel-btn').addEventListener('click', async ()=>{
     if(!(await showConfirm('この焙煎の記録を破棄します。よろしいですか？'))) return;
