@@ -198,6 +198,23 @@
     font-size:11px;color:var(--muted);letter-spacing:.08em;margin-top:2px;
   }
 
+  .sub-timers{display:flex;justify-content:center;gap:6px;flex-wrap:wrap;margin-top:10px;}
+  .sub-timer{background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:6px 8px;text-align:center;flex:1 1 0;max-width:150px;}
+  .sub-timer .st-num{font-family:"SF Mono","Menlo",monospace;font-size:22px;font-variant-numeric:tabular-nums;color:var(--gold);line-height:1.2;}
+  .sub-timer.gap .st-num{color:var(--cream);}
+  .sub-timer.stopped{background:transparent;}
+  .sub-timer.stopped .st-num{opacity:.75;}
+  .sub-timer .st-label{font-size:10.5px;color:var(--muted);line-height:1.35;}
+  .sub-timer.c2 .st-num{color:var(--ember);}
+  .ev-cancel{border:1px solid var(--line);background:transparent;color:var(--muted);font-size:12px;border-radius:14px;padding:4px 10px;cursor:pointer;flex:0 0 auto;font-family:inherit;}
+  .dur-box{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:4px 0 14px;}
+  .dur{background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:8px 6px;text-align:center;}
+  .dur .dv{font-family:"SF Mono","Menlo",monospace;font-size:20px;color:var(--gold);font-variant-numeric:tabular-nums;}
+  .dur.gap .dv{color:var(--cream);}
+  .dur.c2 .dv{color:var(--ember);}
+  .dur .dl{font-size:11px;color:var(--muted);}
+  .dur .dn{font-size:10px;color:var(--muted);margin-top:2px;min-height:13px;}
+  .hist-dur{font-size:12px;color:var(--gold);margin-top:4px;font-variant-numeric:tabular-nums;}
   .gauge-track{
     position:relative;
     height:10px;
@@ -498,6 +515,7 @@
       <div class="timer-display">
         <div class="num" id="timer-num">00:00</div>
         <div class="label">経過時間</div>
+        <div class="sub-timers" id="sub-timers"></div>
       </div>
       <div class="gauge-track"><div class="gauge-thumb" id="gauge-thumb"></div></div>
 
@@ -535,6 +553,7 @@
     <!-- ============ FINISH VIEW ============ -->
     <section class="view" id="view-finish">
       <h2 class="section-title">焙煎後の記録</h2>
+      <div class="dur-box" id="fin-durations"></div>
       <div class="panel">
         <div class="field">
           <label for="fin-weight">焙煎後の量（g）</label>
@@ -633,6 +652,7 @@
       <div class="field"><label>2ハゼ終了</label><input type="text" id="ed-crack2End" placeholder="mm:ss"></div>
     </div>
     <div class="field"><label>終了（合計焙煎時間）</label><input type="text" id="ed-finish" placeholder="mm:ss"></div>
+    <div class="dur-box" id="ed-durations"></div>
 
     <h2 class="section-title" style="margin-top:18px;">火力調整ログ（薪の追加・間引き）</h2>
     <div id="ed-firelog-list" style="margin-bottom:10px;"></div>
@@ -870,6 +890,35 @@
   const ROASTER_OPTIONS = ['ユニオン サンプルロースター','コリンズ 2kg'];
   const FIRE_LABELS = {add:'薪追加', reduce:'薪間引き'};
 
+  // ---------- 焙煎中の記録を端末に保存（カメラ等でページが読み込み直されても復元する） ----------
+  const DRAFTKEY = 'roast-log-inprogress-v1';
+  function saveDraft(view){
+    if(!current) return;
+    try{
+      const fin = view==='finish' ? {
+        weight: document.getElementById('fin-weight').value,
+        cooling: document.getElementById('fin-cooling').value,
+        notes: document.getElementById('fin-notes').value,
+        plan: document.getElementById('fin-plan').checked } : null;
+      localStorage.setItem(DRAFTKEY, JSON.stringify({current, timerStart, view, fin, savedAt: Date.now()}));
+    }catch(e){ console.error('draft save failed', e); }
+  }
+  function clearDraft(){ try{ localStorage.removeItem(DRAFTKEY); }catch(e){} }
+  function loadDraft(){ try{ return JSON.parse(localStorage.getItem(DRAFTKEY)); }catch(e){ return null; } }
+  ['fin-weight','fin-cooling','fin-notes','fin-plan'].forEach(id=>{
+    document.getElementById(id).addEventListener('input', ()=>saveDraft('finish'));
+    document.getElementById(id).addEventListener('change', ()=>saveDraft('finish'));
+  });
+  // 裏に回る直前にも念のため保存
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState==='hidden' && current){
+      saveDraft(document.getElementById('view-finish').classList.contains('active') ? 'finish' : 'roast');
+    }
+  });
+  window.addEventListener('pagehide', ()=>{
+    if(current) saveDraft(document.getElementById('view-finish').classList.contains('active') ? 'finish' : 'roast');
+  });
+
   const EVENT_DEFS = [
     {key:'yellowing',   label:'黄変',        sub:'黄色く変わり始めたら', mode:'single'},
     {key:'foxColor',    label:'狐色',        sub:'狐色になったら',       mode:'single'},
@@ -901,6 +950,27 @@
     const n = parseInt(str,10);
     return isNaN(n) ? null : n;
   }
+  // ハゼの所要時間：終了が未記録なら、焙煎終了の時点までを数える
+  function crackDurations(ev){
+    const fin = ev.finish;
+    const seg = (a, b)=>{
+      if(a===null || a===undefined) return null;
+      if(b!==null && b!==undefined) return {sec: Math.max(0,b-a), toFinish:false};
+      if(fin!==null && fin!==undefined) return {sec: Math.max(0,fin-a), toFinish:true};
+      return null;
+    };
+    return {
+      c1: seg(ev.crack1Start, ev.crack1End),
+      gap: (ev.crack1End!=null && ev.crack2Start!=null) ? {sec: Math.max(0, ev.crack2Start-ev.crack1End), toFinish:false} : null,
+      c2: seg(ev.crack2Start, ev.crack2End)
+    };
+  }
+  function durBoxHtml(ev){
+    const d = crackDurations(ev);
+    const one = (cls, v, label)=>`<div class="dur ${cls}"><div class="dl">${label}</div><div class="dv">${v?fmtTime(v.sec):'—'}</div><div class="dn">${v&&v.toFinish?'焙煎終了まで':''}</div></div>`;
+    return one('c1', d.c1, '1ハゼの時間') + one('gap', d.gap, '1→2ハゼの間') + one('c2', d.c2, '2ハゼの時間');
+  }
+
   function todayStr(){
     const d = new Date();
     return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
@@ -1027,8 +1097,28 @@
   function tick(){
     const sec = elapsedSec();
     document.getElementById('timer-num').textContent = fmtTime(sec);
+    renderSubTimers(sec);
     const pct = Math.min(100, (sec/GAUGE_MAX_SEC)*100);
     document.getElementById('gauge-thumb').style.left = pct+'%';
+  }
+
+  // ハゼの経過時間：1ハゼ（開始→終了）、1ハゼ終了→2ハゼ開始、2ハゼ（開始→終了）。終了を記録した区間はそこで止める
+  function renderSubTimers(sec){
+    const box = document.getElementById('sub-timers');
+    if(!box || !current) return;
+    const ev = current.events;
+    const now = ev.finish!==null ? ev.finish : sec;
+    const chip = (cls, from, to, label)=>{
+      const stopped = to!==null;
+      const d = Math.max(0, (stopped ? to : now) - from);
+      return `<div class="sub-timer ${cls}${stopped?' stopped':''}"><div class="st-num">${fmtTime(d)}</div><div class="st-label">${stopped?'✓ ':''}${label}</div></div>`;
+    };
+    const items = [];
+    if(ev.crack1Start!==null) items.push(chip('c1', ev.crack1Start, ev.crack1End, '1ハゼ'));
+    if(ev.crack1End!==null) items.push(chip('gap', ev.crack1End, ev.crack2Start, '1→2ハゼの間'));
+    if(ev.crack2Start!==null) items.push(chip('c2', ev.crack2Start, ev.crack2End, '2ハゼ'));
+    const html = items.join('');
+    if(box.__html !== html){ box.innerHTML = html; box.__html = html; }
   }
 
   function renderEventButtons(){
@@ -1042,7 +1132,7 @@
       wrap.appendChild(btn);
       updateEventButton(def, btn);
       btn.addEventListener('click', (e)=>{
-        if(e.target.classList.contains('ev-clear')) return;
+        if(e.target.classList.contains('ev-clear') || e.target.classList.contains('ev-cancel')) return;
         handleEventTap(def);
       });
     });
@@ -1065,6 +1155,7 @@
     }
     renderEventButtons();
     renderLog();
+    renderSubTimers(elapsedSec());
   }
 
   async function clearEvent(def){
@@ -1095,11 +1186,20 @@
         timeHtml = `<span>${fmtTime(s)}〜${fmtTime(e)}</span><button class="ev-clear" type="button" data-clear="${def.key}">✕</button>`;
       } else if(s!==null){
         stateClass = 'mid';
-        timeHtml = `<span>開始 ${fmtTime(s)}</span>`;
+        timeHtml = `<span>開始 ${fmtTime(s)}</span><button class="ev-cancel" type="button" data-cancel="${def.key}">開始を取消</button>`;
       }
     }
     btn.className = 'event-btn'+(stateClass?(' '+stateClass):'');
     btn.innerHTML = `<div><div class="ev-label">${def.label}</div><div class="ev-sub">${def.sub}</div></div><div class="ev-time">${timeHtml}</div>`;
+    const cancelBtn = btn.querySelector('.ev-cancel');
+    if(cancelBtn){
+      cancelBtn.addEventListener('click', async (e)=>{
+        e.stopPropagation();
+        if(!(await showConfirm(def.label+'の開始（'+fmtTime(current.events[def.startKey])+'）を取り消しますか？'))) return;
+        current.events[def.startKey] = null;
+        renderEventButtons(); renderLog(); renderSubTimers(elapsedSec());
+      });
+    }
     const clearBtn = btn.querySelector('.ev-clear');
     if(clearBtn){
       clearBtn.addEventListener('click', (e)=>{ e.stopPropagation(); clearEvent(def); });
@@ -1192,6 +1292,7 @@
     } else {
       list.innerHTML = entries.map(e=>`<div class="roast-log-item"><span>${e.label}</span><span class="t">${fmtTime(e.sec)}</span></div>`).join('');
     }
+    if(current && current.events.finish===null) saveDraft('roast');
   }
 
   document.getElementById('finish-btn').addEventListener('click', async ()=>{
@@ -1201,18 +1302,21 @@
     document.getElementById('fin-weight').value = '';
     document.getElementById('fin-cooling').value = '';
     document.getElementById('fin-notes').value = '';
+    document.getElementById('fin-durations').innerHTML = durBoxHtml(current.events);
     const fp = document.getElementById('fin-plan'), fh = document.getElementById('fin-plan-hint');
     document.getElementById('fin-plan-wrap').style.display = linked() ? '' : 'none';
     fp.checked = !!findBean(current.beanType);
     fh.textContent = !linked() ? '' : findBean(current.beanType) ? '焙煎計画の「'+current.beanType.trim()+'」に記録されます' : '「'+(current.beanType||'未入力')+'」は焙煎計画の豆リストにないため送れません';
     fh.className = 'link-hint '+(findBean(current.beanType)?'ok':'warn');
     showView('finish');
+    saveDraft('finish');
   });
 
   document.getElementById('cancel-btn').addEventListener('click', async ()=>{
     if(!(await showConfirm('この焙煎の記録を破棄します。よろしいですか？'))) return;
     clearInterval(timerInterval);
     current = null;
+    clearDraft();
     showView('setup');
     initSetupDefaults();
   });
@@ -1227,6 +1331,7 @@
     await setSessions(sessions);
     if(current.toPlan) queue(current, 'upsert');
     current = null;
+    clearDraft();
     refreshDatalists();
     renderHistory();
     showView('history');
@@ -1258,6 +1363,7 @@
           <span class="hist-loss">${loss!==null ? loss.toFixed(1)+'%減' : ''}</span>
         </div>
         <div class="hist-sub">${escapeHtml(s.roaster||'')}${s.roaster?' ／ ':''}${escapeHtml(s.beanType||'（豆の種類未記入）')} ／ 合計 ${total} ／ ${s.greenWeight||'-'}g→${s.roastedWeight||'-'}g</div>
+        ${(()=>{const d=crackDurations(s.events),f=(v,l)=>v?l+' '+fmtTime(v.sec)+(v.toFinish?'*':''):'';const t=[f(d.c1,'1ハゼ'),f(d.gap,'間'),f(d.c2,'2ハゼ')].filter(Boolean);return t.length?`<div class="hist-dur">${t.join(' ／ ')}${(d.c1&&d.c1.toFinish)||(d.c2&&d.c2.toFinish)?'　*焙煎終了まで':''}</div>`:''})()}
       </div>`;
     }).join('');
     wrap.querySelectorAll('.hist-item').forEach(el=>{
@@ -1283,7 +1389,7 @@
   document.getElementById('export-btn').addEventListener('click', async ()=>{
     if(sessions.length===0){ await showAlert('書き出せる記録がありません。'); return; }
     const headers = ['焙煎日','何煎目','使用焙煎機','気温(℃)','天候','風','使用薪','生豆の種類','産地・農園','精選方法','収穫年','購入日',
-      '生豆量(g)','焙煎後量(g)','減量率(%)','黄変','狐色','甘い香り','1ハゼ開始','1ハゼ終了','2ハゼ開始','2ハゼ終了','終了(合計時間)',
+      '生豆量(g)','焙煎後量(g)','減量率(%)','黄変','狐色','甘い香り','1ハゼ開始','1ハゼ終了','2ハゼ開始','2ハゼ終了','終了(合計時間)','1ハゼの時間','1→2ハゼの間','2ハゼの時間',
       '冷却時間(分)','薪追加回数','薪間引き回数','火力調整ログ','回転速度計測回数','回転速度ログ','休ませ日数','酸味(1-5)','甘み(1-5)','苦味(1-5)','ボディ(1-5)','メモ'];
     const rows = [...sessions].sort((a,b)=>(a.date+a.createdAt).localeCompare(b.date+b.createdAt)).map(s=>{
       const loss = lossRate(s);
@@ -1297,6 +1403,7 @@
         fmtTime(s.events.yellowing), fmtTime(s.events.foxColor), fmtTime(s.events.sweetAroma),
         fmtTime(s.events.crack1Start), fmtTime(s.events.crack1End),
         fmtTime(s.events.crack2Start), fmtTime(s.events.crack2End), fmtTime(s.events.finish),
+        ...(()=>{const d=crackDurations(s.events);return [d.c1,d.gap,d.c2].map(v=>v?fmtTime(v.sec)+(v.toFinish?'(焙煎終了まで)':''):'');})(),
         s.coolingMinutes ?? '', fire.addCount, fire.reduceCount, fire.timeline,
         rotation.count, rotation.timeline,
         s.restDays ?? '',
@@ -1356,6 +1463,7 @@
     document.getElementById('ed-crack2Start').value = fmtTime(s.events.crack2Start);
     document.getElementById('ed-crack2End').value = fmtTime(s.events.crack2End);
     document.getElementById('ed-finish').value = fmtTime(s.events.finish);
+    updateEdDurations();
 
     document.getElementById('ed-restDays').value = s.restDays ?? '';
     document.getElementById('ed-notes').value = s.notes||'';
@@ -1382,6 +1490,13 @@
 
     document.getElementById('edit-modal').classList.add('active');
   }
+  function updateEdDurations(){
+    const g = id=>parseMMSS(document.getElementById(id).value);
+    document.getElementById('ed-durations').innerHTML = durBoxHtml({
+      crack1Start:g('ed-crack1Start'), crack1End:g('ed-crack1End'), crack2Start:g('ed-crack2Start'), crack2End:g('ed-crack2End'), finish:g('ed-finish')});
+  }
+  ['ed-crack1Start','ed-crack1End','ed-crack2Start','ed-crack2End','ed-finish'].forEach(id=>document.getElementById(id).addEventListener('input', updateEdDurations));
+
   document.getElementById('modal-close').addEventListener('click', ()=>{
     stopMetronome();
     document.getElementById('edit-modal').classList.remove('active');
@@ -1687,6 +1802,28 @@
     renderSyncPanel();
     updateBeanHint();
     showView('setup');
+    const d = loadDraft();
+    if(d && d.current && d.timerStart){
+      current = d.current;
+      timerStart = d.timerStart;
+      if(d.view==='finish'){
+        const f = d.fin || {};
+        document.getElementById('fin-weight').value = f.weight || '';
+        document.getElementById('fin-cooling').value = f.cooling || '';
+        document.getElementById('fin-notes').value = f.notes || '';
+        document.getElementById('fin-durations').innerHTML = durBoxHtml(current.events);
+        document.getElementById('fin-plan').checked = f.plan!==false;
+        document.getElementById('fin-plan-wrap').style.display = linked() ? '' : 'none';
+        showView('finish');
+        showAlert('焙煎後の記録の入力途中から再開しました。');
+      } else {
+        if(timerInterval) clearInterval(timerInterval);
+        timerInterval = setInterval(tick, 250); tick();
+        renderEventButtons(); updateFireButtonLabels(); updateLastRotationLabel(); renderLog();
+        showView('roast');
+        showAlert('焙煎中の記録を復元しました。経過時間もそのまま続いています（現在 '+fmtTime(elapsedSec())+'）。');
+      }
+    }
     if(linked()) flush();
   })();
 
