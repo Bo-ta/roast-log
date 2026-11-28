@@ -1441,9 +1441,10 @@
     current.coolingMinutes = document.getElementById('fin-cooling').value ? parseFloat(document.getElementById('fin-cooling').value) : null;
     current.notes = document.getElementById('fin-notes').value.trim();
     current.toPlan = linked() && document.getElementById('fin-plan').checked;
+    current.u = Date.now();
     sessions.push(current);
     await setSessions(sessions);
-    if(current.toPlan) queue(current, 'upsert');
+    if(current.toPlan) queue(current, 'upsert'); else if(linked()) flushSoon();
     current = null;
     clearDraft();
     refreshDatalists();
@@ -1452,7 +1453,7 @@
   });
 
   // ---------- history view ----------
-  document.getElementById('nav-history-btn').addEventListener('click', ()=>{ renderHistory(); showView('history'); });
+  document.getElementById('nav-history-btn').addEventListener('click', ()=>{ renderHistory(); showView('history'); if(typeof linked==='function' && linked()) flush(); });
   document.getElementById('nav-new-btn').addEventListener('click', ()=>{ initSetupDefaults(); showView('setup'); });
   document.getElementById('back-to-setup-btn').addEventListener('click', ()=>{ initSetupDefaults(); showView('setup'); });
 
@@ -1741,6 +1742,7 @@
     if(wantPlan) queue(s,'upsert');
     else if(s.toPlan || s.planSent) queue(s,'delete');
     s.toPlan = wantPlan;
+    if(linked()) touchSession(s); else s.u = Date.now();
 
     await setSessions(sessions);
     refreshDatalists();
@@ -1752,6 +1754,7 @@
     if(!(await showConfirm('この記録を完全に削除します。よろしいですか？'))) return;
     const del = sessions.find(x=>x.id===editingId);
     if(del && (del.toPlan || del.planSent)) queue(del,'delete');
+    if(del){ link.delSessions[del.id] = Date.now(); saveLink(); if(linked()) flushSoon(); }
     sessions = sessions.filter(x=>x.id!==editingId);
     await setSessions(sessions);
     document.getElementById('edit-modal').classList.remove('active');
@@ -1780,11 +1783,32 @@
     if(!r.ok) throw new Error('http');
     return r.json();
   }
+  const LOGFN = 'roast-log-sessions.json';   // 焙煎ログの履歴（iPhone・iPadなどで共有）
+  async function readFile(f){ return JSON.parse(f.truncated ? await (await fetch(f.raw_url,{cache:'no-store'})).text() : f.content); }
+  let remoteLog = null;
   async function readPlan(id){
     const g = await gh('/gists/'+id), f = g.files[FN];
     if(!f) throw new Error('gone');
-    return JSON.parse(f.truncated ? await (await fetch(f.raw_url,{cache:'no-store'})).text() : f.content);
+    remoteLog = g.files[LOGFN] ? await readFile(g.files[LOGFN]) : null;
+    return readFile(f);
   }
+  // 履歴の統合：記録ごとに新しい方（u）を採用。削除は「削除した時刻」で記録して他の端末にも伝える
+  if(!link.delSessions) link.delSessions = {};
+  const sessU = x => x.u || Date.parse(x.createdAt) || 1;
+  function mergeSessions(remote){
+    const del = {...(remote&&remote.deleted||{})};
+    for(const [k,v] of Object.entries(link.delSessions)) del[k] = Math.max(del[k]||0, v);
+    const m = new Map();
+    for(const x of [...(remote&&remote.sessions||[]), ...sessions]){
+      const y = m.get(x.id);
+      if(!y || sessU(x) > sessU(y)) m.set(x.id, x);
+    }
+    const merged = [...m.values()].filter(x => !(del[x.id] >= sessU(x)));
+    return {sessions: merged, deleted: del};
+  }
+  const canonLog = d => JSON.stringify([[...d.sessions].map(x=>[x.id, sessU(x)]).sort(), Object.keys(d.deleted).sort().map(k=>[k,d.deleted[k]])]);
+  // 履歴が変わったら共有（送信は少し待ってまとめて）
+  function touchSession(x){ x.u = Date.now(); saveLink(); flushSoon(); }
   const findBean = name => link.beans.find(b=>b.name===String(name||'').trim());
   const planId = s => 'log-'+s.id;
 
@@ -1807,7 +1831,31 @@
       P.roasts = P.roasts||[]; P.deleted = P.deleted||{};
       link.beans = (P.beans||[]).map(b=>({id:b.id, name:b.name, loss:b.loss}));
       link.loss = +(P.settings&&P.settings.loss) || 17;
-      let changed = false;
+      let changed = false, pulled = 0;
+      // まず他の端末の履歴を取り込む
+      const before = canonLog({sessions, deleted: link.delSessions});
+      const ML = mergeSessions(remoteLog);
+      sessions.length = 0; ML.sessions.forEach(x=>sessions.push(x));
+      link.delSessions = ML.deleted;
+      const fromOthers = canonLog(ML) !== before;
+      // 焙煎計画の側で直された記録を、焙煎ログの履歴に取り込む（送信待ちのない記録だけ）
+      for(const r of P.roasts){
+        if(r.src!=='log' || !String(r.id).startsWith('log-')) continue;
+        const sid = r.id.slice(4);
+        if(link.outbox[sid]) continue;
+        const s = sessions.find(x=>x.id===sid);
+        if(!s || !(r.u > (s.planSentU||0))) continue;
+        const w = r.est ? null : r.roasted;
+        if(s.roastedWeight !== w){ s.roastedWeight = w; s.u = Math.max(sessU(s), r.u); pulled++; }
+        s.planSentU = r.u; s.planSent = true; s.toPlan = true;
+      }
+      for(const [rid, ts] of Object.entries(P.deleted)){
+        if(!rid.startsWith('log-')) continue;
+        const sid = rid.slice(4);
+        if(link.outbox[sid]) continue;
+        const s = sessions.find(x=>x.id===sid);
+        if(s && s.planSent && ts > (s.planSentU||0)){ s.planSent = false; s.toPlan = false; s.planNote = '焙煎計画で削除'; s.planSentU = ts; s.u = Math.max(sessU(s), ts); pulled++; }
+      }
       for(const [sid, job] of Object.entries(link.outbox)){
         const rid = 'log-'+sid;
         if(job.action==='delete'){
@@ -1830,14 +1878,20 @@
           src:'log', u: job.u};
         P.roasts = P.roasts.filter(r=>r.id!==rid); P.roasts.push(rec);
         if(P.deleted[rid] && P.deleted[rid] >= rec.u) delete P.deleted[rid];
-        s.planSent = true; s.planNote = ''; changed = true;
+        s.planSent = true; s.planNote = ''; s.planSentU = rec.u; changed = true;
         delete link.outbox[sid];
       }
-      if(changed){
-        await gh('/gists/'+y.gist, {method:'PATCH', body: JSON.stringify({files:{[FN]:{content: JSON.stringify(P)}}})});
+      const LD = {sessions, deleted: link.delSessions};
+      const files = {};
+      if(changed) files[FN] = {content: JSON.stringify(P)};
+      if(!remoteLog || canonLog(LD) !== canonLog({sessions: remoteLog.sessions||[], deleted: remoteLog.deleted||{}})) files[LOGFN] = {content: JSON.stringify(LD)};
+      if(Object.keys(files).length){
+        await gh('/gists/'+y.gist, {method:'PATCH', body: JSON.stringify({files})});
       }
       await setSessions(sessions);
+      if(fromOthers || pulled){ refreshDatalists(); if(document.getElementById('view-setup').classList.contains('active')) initSetupDefaults(); }
       link.state='ok'; link.last=Date.now(); link.msg='';
+      link.pulled = pulled;
     }catch(e){
       link.state = e.message==='auth' ? 'auth' : e.message==='gone' ? 'gone' : 'offline';
     }finally{
@@ -1881,7 +1935,8 @@
     const st = {busy:'送信中…', auth:'<span class="bad">トークンが無効です（期限切れなど）</span>', gone:'<span class="bad">焙煎計画の同期データが見つかりません</span>', offline:'<span class="bad">未送信（オフライン）— つながったら自動で送ります</span>'}[link.state] || '連携中';
     box.innerHTML = `<div class="sync-status"><b>${st}</b><br>最終送信：${t}${pending?` ／ 送信待ち ${pending}件`:''}<br>
       焙煎計画の豆：${link.beans.length?link.beans.map(b=>escapeHtml(b.name)).join('、'):'（未取得）'}<br>
-      「生豆の種類」が焙煎計画の豆名と同じ記録だけ送ります。</div>
+      焙煎の履歴は、同じトークンで連携したiPhone・iPadなどの間で共有されます。<br>
+      「生豆の種類」が焙煎計画の豆名と同じ記録だけ、焙煎計画にも送ります。</div>
       <div style="display:flex;gap:10px;">
         <button class="big-btn secondary" id="sync-now" style="flex:1;margin:0;">今すぐ送信</button>
         <button class="big-btn secondary" id="sync-off" style="flex:1;margin:0;">連携を解除</button>
@@ -1905,7 +1960,12 @@
   document.getElementById('in-bean').addEventListener('input', updateBeanHint);
 
   window.addEventListener('online', ()=>flush());
-  document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && Object.keys(link.outbox).length) flush(); });
+  // アプリに戻ったときは、送信待ちがあれば送り、焙煎計画側の変更も取り込む（焙煎中は通信しない）
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState!=='visible' || !linked()) return;
+    const roasting = document.getElementById('view-roast').classList.contains('active');
+    if(Object.keys(link.outbox).length || (!roasting && Date.now()-(link.last||0) > 30000)) flush();
+  });
 
   // ---------- 焙煎BGMから使う窓口 ----------
   window.__roastLog = {
