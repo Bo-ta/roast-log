@@ -1902,6 +1902,37 @@
     }
   }
 
+  // 焙煎計画に送ってあった記録（日付・豆・生豆・焙煎後の量）から、消えた履歴を作り直す
+  async function restoreFromPlan(){
+    if(!linked()) return;
+    await flush();                       // まず共有されている履歴を取り込む
+    let P;
+    try{ P = await readPlan(getSY().gist); }catch(e){ await showAlert('焙煎計画のデータを読み込めませんでした。電波を確認してもう一度お試しください。'); return; }
+    const have = new Set(sessions.map(x=>x.id));
+    const beanName = id => ((P.beans||[]).find(b=>b.id===id)||{}).name || '';
+    const lost = (P.roasts||[]).filter(r=>r.src==='log' && String(r.id).startsWith('log-') && !have.has(r.id.slice(4)) && !link.delSessions[r.id.slice(4)]);
+    if(!lost.length){ await showAlert('復元が必要な記録はありませんでした（焙煎計画に送ってあった記録は、すべて履歴にあります）。'); return; }
+    if(!(await showConfirm(`焙煎計画に残っている記録から、${lost.length}件の履歴を作り直します。\n日付・豆・生豆の量・焙煎後の量だけが戻り、ハゼのタイミングやメモは空になります。`))) return;
+    const now = Date.now();
+    lost.sort((a,b)=>a.date.localeCompare(b.date) || (a.u||0)-(b.u||0)).forEach(r=>{
+      const sameDay = sessions.filter(x=>x.date===r.date).length;
+      sessions.push({
+        id: r.id.slice(4), date: r.date, batchNumber: sameDay+1, roaster: '', airTemp: null, weather: '', wind: '', wood: '',
+        beanType: beanName(r.bean), origin: '', process: '', cropYear: '', purchaseDate: '',
+        greenWeight: r.green ?? null, roastedWeight: r.est ? null : (r.roasted ?? null),
+        events: emptyEvents(), fireLog: [], rotationLog: [], coolingMinutes: null,
+        notes: '焙煎計画の記録から復元（ハゼのタイミング等は記録なし）', restDays: null,
+        cupping: {acidity:null, sweetness:null, bitterness:null, body:null},
+        createdAt: new Date(r.date+'T12:00:00').toISOString(),
+        toPlan: true, planSent: true, planSentU: r.u || now, u: now
+      });
+    });
+    await setSessions(sessions);
+    refreshDatalists(); renderHistory();
+    await flush();                       // 作り直した履歴をほかの端末にも共有
+    await showAlert(`${lost.length}件の履歴を作り直しました。`);
+  }
+
   async function connect(token){
     const msg = document.getElementById('sync-msg');
     msg.textContent = '接続中…';
@@ -1937,11 +1968,13 @@
       焙煎計画の豆：${link.beans.length?link.beans.map(b=>escapeHtml(b.name)).join('、'):'（未取得）'}<br>
       焙煎の履歴は、同じトークンで連携したiPhone・iPadなどの間で共有されます。<br>
       「生豆の種類」が焙煎計画の豆名と同じ記録だけ、焙煎計画にも送ります。</div>
+      <button class="big-btn secondary" id="sync-restore" style="margin:0 0 10px;padding:12px;">焙煎計画の記録から履歴を復元</button>
       <div style="display:flex;gap:10px;">
         <button class="big-btn secondary" id="sync-now" style="flex:1;margin:0;">今すぐ送信</button>
         <button class="big-btn secondary" id="sync-off" style="flex:1;margin:0;">連携を解除</button>
       </div>`;
     document.getElementById('sync-now').onclick = ()=>flush();
+    document.getElementById('sync-restore').onclick = restoreFromPlan;
     document.getElementById('sync-off').onclick = async ()=>{
       if(!(await showConfirm('この端末の連携を解除します（焙煎ログの記録は残ります）。'))) return;
       setSY({token:'', gist:''}); link.state=''; saveLink(); renderSyncPanel();
